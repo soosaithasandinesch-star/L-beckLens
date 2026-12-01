@@ -1,6 +1,3 @@
-# L-beckLens
-Wep-App zum entdecken von Lübeck
-
 # -*- coding: utf-8 -*-
 """
 Lübeck Lens – Digitaler Stadtführer für die Hansestadt Lübeck
