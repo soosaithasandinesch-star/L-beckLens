@@ -19,6 +19,7 @@ Modelle:    ./model/keras_model.h5  +  ./model/labels.txt
 import base64
 import io
 import math
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -29,7 +30,7 @@ from PIL import Image
 # Grundeinstellungen
 # --------------------------------------------------------------------------
 st.set_page_config(
-    page_title="Lübeck Lens – Stadtführer",
+    page_title="L-beckLens – Lübeck entdecken",
     page_icon="🏰",
     layout="centered",
     initial_sidebar_state="collapsed",
@@ -110,7 +111,7 @@ html, body, [data-testid="stAppViewContainer"] { background: #E9ECF0; }
 .stApp { background: #F8F9FA; }
 
 section.main > div.block-container {
-    max-width: 430px !important;
+    max-width: 560px !important;
     margin: 0 auto !important;
     padding: 0.6rem 0.9rem 7.5rem 0.9rem !important;
 }
@@ -312,6 +313,38 @@ div[data-testid="stBottomBlockContainer"] button[kind="primary"],
 div[data-testid="stBottomBlockContainer"] button[data-testid="stBaseButton-primary"] {
   background: linear-gradient(140deg, #1B4965, #0F3D5E); color: #fff;
   box-shadow: 0 6px 14px rgba(15,61,94,.30);
+}
+
+/* ---------- L-beckLens Feinschliff ---------- */
+.app-header {
+  background:
+    radial-gradient(circle at 88% 12%, rgba(233,196,106,.22), transparent 30%),
+    linear-gradient(155deg, #0B344F 0%, #1B4965 72%, #285C72 100%);
+  border: 1px solid rgba(233,196,106,.28);
+}
+.app-header .brand {
+  letter-spacing: 1px;
+  font-size: clamp(29px, 8vw, 36px);
+}
+.menu-card {
+  min-height: 104px;
+  transition: transform .18s ease, box-shadow .18s ease;
+}
+.menu-card:active { transform: scale(.985); }
+.info-card { line-height: 1.55; }
+.stButton > button { min-height: 44px; }
+@media (min-width: 700px) {
+  section.main > div.block-container {
+    max-width: 760px !important;
+    padding-top: 1.5rem !important;
+  }
+}
+@media (max-width: 420px) {
+  section.main > div.block-container {
+    padding-left: .65rem !important;
+    padding-right: .65rem !important;
+  }
+  .app-header { padding: 22px 18px 16px; }
 }
 
 /* ---------- Sonstiges ---------- */
@@ -585,28 +618,49 @@ def load_teachable_model():
 
 
 def predict_image(pil_img):
-    """Bild → (klasse, konfidenz_0_100, ist_demo).
+    """Bild -> (Klasse, Konfidenz 0-100, Demo-Flag).
 
-    Teachable-Machine-Keras-Modelle erwarten 224×224 RGB und
-    Normalisierung auf [0, 1] (Export 'Keras' ohne 'rescale').
+    Teachable-Machine-Keras-Exporte erwarten üblicherweise 224x224 RGB
+    und Pixelwerte im Bereich [0, 1].
     """
     model, labels = load_teachable_model()
     if model is None:
-        # Demo-Modus: plausible Fallerkennung ohne Modell
-        return "Holstentor", 94.0, True
+        # Keine erfundene Sehenswürdigkeit ausgeben.
+        return "Demo-Modus", 0.0, True
 
     import numpy as np
-    import tensorflow as tf
 
     img = pil_img.convert("RGB").resize((224, 224))
     arr = np.asarray(img, dtype=np.float32) / 255.0
     preds = model.predict(arr[None, ...], verbose=0)[0]
-    idx = int(preds.argmax())
-    name = labels[idx] if idx < len(labels) else f"Klasse {idx}"
-    # Labels haben oft das Format "0 Holstentor"
-    name = name.split(" ", 1)[1] if name[:1].isdigit() and " " in name else name
-    return name, float(preds[idx] * 100.0), False
 
+    if len(preds) == 0 or len(labels) != len(preds):
+        raise ValueError(
+            "Die Anzahl der Modell-Ausgaben passt nicht zu labels.txt. "
+            "Bitte Klassen und Modell-Export prüfen."
+        )
+
+    idx = int(np.argmax(preds))
+    confidence = float(preds[idx]) * 100.0
+    raw_label = labels[idx].strip()
+
+    # Teachable-Machine-Labels sind häufig z. B. "0 Holstentor".
+    name = re.sub(r"^\d+\s+", "", raw_label).strip()
+
+    # Häufige Bezeichnungen aus dem Training auf die Datenbank-Namen abbilden.
+    aliases = {
+        "marienkirche": "St. Marien",
+        "st marien": "St. Marien",
+        "st. marienkirche": "St. Marien",
+        "salzspeicher lübeck": "Salzspeicher",
+    }
+    name = aliases.get(name.casefold(), name)
+
+    # Niedrige Konfidenz nicht als sichere Erkennung darstellen.
+    if confidence < 55.0:
+        return "Unbekanntes Objekt", confidence, False
+
+    return name, confidence, False
 
 def img_to_data_url(pil_img) -> str:
     buf = io.BytesIO()
@@ -644,8 +698,8 @@ def view_start() -> None:
     st.markdown(
         f"""
 <div class="app-header">
-  <p class="brand">LÜBECK</p>
-  <p class="brand-sub">Lens · Digitaler Stadtführer</p>
+  <p class="brand">L-beckLens</p>
+  <p class="brand-sub">Dein smarter Guide durch Lübeck</p>
   <div class="gold-line"></div>
   {SVG_HOLSTENTOR}
 </div>
@@ -758,12 +812,16 @@ def view_result() -> None:
                     f'<span class="badge conf">✔ {conf_int} % Konfidenz</span></div>',
                     unsafe_allow_html=True)
 
+    if not is_demo and conf < 55:
+        st.warning("Die KI ist sich nicht sicher. Bitte fotografiere das Objekt erneut aus größerer Nähe und bei gutem Licht.")
+
     # Objekt-Infos (Fallback-Text, falls Klasse nicht in DB)
+    from html import escape
     sight = SIGHTS.get(name)
     if sight:
-        title, sub, desc = name, sight["untertitel"], sight["beschreibung"]
+        title, sub, desc = escape(name), escape(sight["untertitel"]), escape(sight["beschreibung"])
     else:
-        title = name
+        title = escape(name)
         sub = "Erkanntes Objekt"
         desc = ("Zu diesem Objekt liegen noch keine Detailinformationen vor. "
                 "Füge es trotzdem zur Tour hinzu oder probiere ein weiteres "
@@ -862,66 +920,102 @@ def view_planer() -> None:
 
 
 def build_tour(start_text: str, zeit_min: float, dist_km: float,
-               interessen: list[str], rundweg: bool) -> dict:
-    """Wählt Sehenswürdigkeiten passend zu Zeit/Distanz/Interessen und
-    sortiert sie als einfachen Rund-/Kursweg (nächstgelegener Nachbar)."""
-    start_pos = geocode_start(start_text) or (53.8656, 10.6873)  # Fallback Marktplatz
+                interessen: list[str], rundweg: bool) -> dict:
+    """Erstellt eine einfache Fußgängertour unter Zeit- und Distanzbudget.
 
-    # Passende Kandidaten: Merkzettel zuerst, dann nach Interessen
+    Die Distanz ist eine Näherung (Luftlinie mit Wegefaktor), keine Navigation.
+    """
+    start_pos = geocode_start(start_text)
+    start_was_resolved = start_pos is not None
+    if start_pos is None:
+        start_pos = (53.8656, 10.6873)  # Marktplatz als transparenter Fallback
+
+    # Merkzettel-Orte zuerst; danach nur Orte aus tatsächlich gewählten Kategorien.
     kandidaten = []
     for name in st.session_state.merkliste:
-        if name in SIGHTS:
-            kandidaten.append(name)
-    for name, s in SIGHTS.items():
-        if name in kandidaten:
-            continue
-        if any(k in s["kategorien"] for k in interessen):
+        if name in SIGHTS and name not in kandidaten:
             kandidaten.append(name)
 
-    # Budget: Gehzeit (4 km/h) + Verweildauer ≤ verfügbare Zeit,
-    # Distanz ≤ gewählte Streckenlänge (Luftlinie × 1.3 Gassenfaktor)
-    def laenge(weg):
-        tot = haversine_km(*start_pos, SIGHTS[weg[0]]["lat"], SIGHTS[weg[0]]["lon"])
-        for a, b in zip(weg, weg[1:]):
-            tot += haversine_km(SIGHTS[a]["lat"], SIGHTS[a]["lon"],
-                                SIGHTS[b]["lat"], SIGHTS[b]["lon"])
+    for name, sight in SIGHTS.items():
+        if name not in kandidaten and any(
+            category in sight["kategorien"] for category in interessen
+        ):
+            kandidaten.append(name)
+
+    def route_distance(stops):
+        if not stops:
+            return 0.0
+        points = [start_pos] + [
+            (SIGHTS[name]["lat"], SIGHTS[name]["lon"]) for name in stops
+        ]
         if rundweg:
-            tot += haversine_km(SIGHTS[weg[-1]]["lat"], SIGHTS[weg[-1]]["lon"], *start_pos)
-        return tot * 1.3
+            points.append(start_pos)
+        straight_line = sum(
+            haversine_km(a[0], a[1], b[0], b[1])
+            for a, b in zip(points, points[1:])
+        )
+        return straight_line * 1.25  # Näherung für Straßen und Gassen
 
-    # Greedy: Start beim nächstgelegenen Kandidaten, dann jeweils der nächste
+    def route_minutes(stops):
+        walking = route_distance(stops) / 4.0 * 60.0
+        visiting = sum(SIGHTS[name]["dauer"] for name in stops)
+        return walking + visiting
+
     weg = []
-    pos = start_pos
     rest = list(kandidaten)
-    while rest:
-        nxt = min(rest, key=lambda n: haversine_km(pos[0], pos[1],
-                                                   SIGHTS[n]["lat"], SIGHTS[n]["lon"]))
-        kosten = (laenge(weg + [nxt]) / 4.0 * 60
-                  + sum(SIGHTS[n]["dauer"] for n in weg + [nxt]))
-        if kosten > zeit_min or laenge(weg + [nxt]) > dist_km:
-            rest.remove(nxt)
-            continue
-        weg.append(nxt)
+    current_pos = start_pos
+
+    while rest and len(weg) < 8:
+        nxt = min(
+            rest,
+            key=lambda name: haversine_km(
+                current_pos[0], current_pos[1],
+                SIGHTS[name]["lat"], SIGHTS[name]["lon"]
+            )
+        )
         rest.remove(nxt)
-        pos = (SIGHTS[nxt]["lat"], SIGHTS[nxt]["lon"])
-        if len(weg) >= 8:
-            break
+        probe = weg + [nxt]
 
-    if not weg:  # nichts passt → zumindest einen Tipp geben
-        weg = [min(kandidaten or list(SIGHTS), key=lambda n: haversine_km(*start_pos, SIGHTS[n]["lat"], SIGHTS[n]["lon"]))]
+        if route_distance(probe) <= dist_km and route_minutes(probe) <= zeit_min:
+            weg.append(nxt)
+            current_pos = (SIGHTS[nxt]["lat"], SIGHTS[nxt]["lon"])
 
-    km = laenge(weg)
-    dauer = km / 4.0 * 60 + sum(SIGHTS[n]["dauer"] for n in weg)
-    # Zeitplan ab jetzt (minuten auf 5 runden)
-    startzeit = datetime.now().replace(second=0, microsecond=0)
-    t = startzeit
+    # Keine künstliche Überschreitung der Nutzerbudgets: leere Tour anzeigen.
+    if not weg:
+        return {
+            "weg": [], "km": 0.0, "dauer": 0.0, "plan": [],
+            "start": start_text, "start_pos": start_pos,
+            "start_was_resolved": start_was_resolved,
+            "rundweg": rundweg,
+        }
+
+    km = route_distance(weg)
+    walking_total = km / 4.0 * 60.0
+    visiting_total = sum(SIGHTS[name]["dauer"] for name in weg)
+    dauer = walking_total + visiting_total
+
+    # Ankunftszeiten berücksichtigen die Gehzeit bis zum jeweiligen Stopp.
+    t = datetime.now().replace(second=0, microsecond=0)
+    previous_pos = start_pos
     plan = []
-    for n in weg:
-        t = t + timedelta(minutes=SIGHTS[n]["dauer"])
-        plan.append((n, t.strftime("%H:%M")))
-    return {"weg": weg, "km": km, "dauer": dauer, "plan": plan,
-            "start": start_text, "rundweg": rundweg}
+    for name in weg:
+        sight_pos = (SIGHTS[name]["lat"], SIGHTS[name]["lon"])
+        walk_min = haversine_km(
+            previous_pos[0], previous_pos[1], sight_pos[0], sight_pos[1]
+        ) * 1.25 / 4.0 * 60.0
+        t += timedelta(minutes=walk_min)
+        arrival = t.strftime("%H:%M")
+        stay_min = SIGHTS[name]["dauer"]
+        plan.append((name, arrival, int(round(walk_min)), stay_min))
+        t += timedelta(minutes=stay_min)
+        previous_pos = sight_pos
 
+    return {
+        "weg": weg, "km": km, "dauer": dauer, "plan": plan,
+        "start": start_text, "start_pos": start_pos,
+        "start_was_resolved": start_was_resolved,
+        "rundweg": rundweg,
+    }
 
 # --------------------------------------------------------------------------
 # Ansicht 5: Deine Tour (Routen-Ergebnis)
@@ -930,66 +1024,117 @@ def view_tour() -> None:
     if st.session_state.tour is None:
         goto("planer")
         return
-    tour = st.session_state.tour
 
+    tour = st.session_state.tour
     st.markdown("""
 <div class="page-head">
   <div style="font-size:20px;color:#E9C46A;font-weight:800;">‹</div>
-  <div><h2>Deine Tour</h2><p class="ph-sub">Vorschlag für deinen Lübeck-Besuch</p></div>
+  <div><h2>Deine Tour</h2><p class="ph-sub">Dein Rundgang durch Lübeck</p></div>
 </div>""", unsafe_allow_html=True)
+
     if st.button("‹ Zurück zum Routenplaner", key="btn_back_tour"):
         goto("planer")
 
-    # Karte mit nummerierten Markern + roter Linie
+    if not tour["weg"]:
+        st.info(
+            "Mit diesen Einstellungen passt aktuell keine Sehenswürdigkeit "
+            "in deine Zeit- und Distanzvorgaben. Erhöhe die verfügbare Zeit "
+            "oder Streckenlänge oder wähle weitere Interessen."
+        )
+        if st.button("Einstellungen anpassen", type="primary"):
+            goto("planer")
+        return
+
+    if not tour.get("start_was_resolved", True):
+        st.warning(
+            "Der eingegebene Startpunkt wurde nicht erkannt. Für die "
+            "Berechnung wurde der Lübecker Marktplatz verwendet."
+        )
+
+    # Karte mit Startpunkt, nummerierten Stopps und vollständiger Weglinie.
     import folium
     from streamlit_folium import st_folium
+    from html import escape
 
-    coords = [(SIGHTS[n]["lat"], SIGHTS[n]["lon"]) for n in tour["weg"]]
-    mittel = (sum(c[0] for c in coords) / len(coords), sum(c[1] for c in coords) / len(coords))
-    m = folium.Map(location=mittel, zoom_start=15, tiles="OpenStreetMap",
-                   width="100%", height="320px")
-    folium.PolyLine(coords, color="#A62639", weight=4, opacity=0.85).add_to(m)
-    for i, (name, c) in enumerate(zip(tour["weg"], coords), start=1):
+    start_pos = tour.get("start_pos", (53.8656, 10.6873))
+    coords = [(SIGHTS[name]["lat"], SIGHTS[name]["lon"]) for name in tour["weg"]]
+    route_coords = [start_pos] + coords
+    if tour["rundweg"]:
+        route_coords.append(start_pos)
+
+    center_points = [start_pos] + coords
+    mittel = (
+        sum(point[0] for point in center_points) / len(center_points),
+        sum(point[1] for point in center_points) / len(center_points),
+    )
+    m = folium.Map(
+        location=mittel, zoom_start=15, tiles="OpenStreetMap",
+        width="100%", height="340px"
+    )
+    folium.PolyLine(
+        route_coords, color="#A62639", weight=4, opacity=0.85
+    ).add_to(m)
+
+    folium.Marker(
+        start_pos,
+        tooltip="Start: " + escape(tour["start"]),
+        popup="Startpunkt",
+        icon=folium.Icon(color="green", icon="play"),
+    ).add_to(m)
+
+    for i, (name, point) in enumerate(zip(tour["weg"], coords), start=1):
         folium.Marker(
-            c,
-            popup=f'<b>{i}. {name}</b><br>{SIGHTS[name]["untertitel"]}',
+            point,
+            popup=f"<b>{i}. {escape(name)}</b><br>{escape(SIGHTS[name]['untertitel'])}",
             tooltip=f"{i}. {name}",
             icon=folium.DivIcon(
-                html=(f'<div style="background:#1B4965;color:#fff;width:30px;height:30px;'
-                      f'border-radius:50%;display:flex;align-items:center;justify-content:center;'
-                      f'font-weight:800;font-size:14px;border:2.5px solid #E9C46A;'
-                      f'box-shadow:0 3px 8px rgba(0,0,0,.35);">{i}</div>'),
+                html=(
+                    f'<div style="background:#1B4965;color:#fff;width:30px;height:30px;'
+                    f'border-radius:50%;display:flex;align-items:center;justify-content:center;'
+                    f'font-weight:800;font-size:14px;border:2.5px solid #E9C46A;'
+                    f'box-shadow:0 3px 8px rgba(0,0,0,.35);">{i}</div>'
+                ),
                 icon_size=(30, 30), icon_anchor=(15, 15),
             ),
         ).add_to(m)
-    st_folium(m, height=320, use_container_width=True, returned_objects=[])
 
-    # Kennzahlen
+    st_folium(m, height=340, use_container_width=True, returned_objects=[])
+
     km_str = f"{tour['km']:.1f}".replace(".", ",")
     st.markdown(f"""
 <div class="kpi-row">
   <div class="kpi"><div class="val">{len(tour['weg'])}</div><div class="lab">Stopps</div></div>
-  <div class="kpi"><div class="val">{km_str} km</div><div class="lab">Distanz</div></div>
-  <div class="kpi"><div class="val">{fmt_min(tour['dauer'])}</div><div class="lab">Dauer</div></div>
+  <div class="kpi"><div class="val">{km_str} km</div><div class="lab">Distanz · ca.</div></div>
+  <div class="kpi"><div class="val">{fmt_min(tour['dauer'])}</div><div class="lab">Gesamtzeit · ca.</div></div>
 </div>""", unsafe_allow_html=True)
 
-    # Zeitplan
-    st.markdown(f"<div class='section-label'>Zeitplan · ab sofort · "
-                f"{'Rundweg' if tour['rundweg'] else 'Einweg'} ab {tour['start']}</div>",
-                unsafe_allow_html=True)
-    for i, (name, zeit) in enumerate(tour["plan"], start=1):
-        s = SIGHTS[name]
+    st.markdown(
+        f"<div class='section-label'>Zeitplan · ab {escape(tour['start'])} · "
+        f"{'Rundweg' if tour['rundweg'] else 'Einweg'}</div>",
+        unsafe_allow_html=True,
+    )
+
+    for i, item in enumerate(tour["plan"], start=1):
+        name, arrival, walk_min, stay_min = item
+        sight = SIGHTS[name]
         st.markdown(f"""
 <div class="stop-row">
   <div class="stop-num">{i}</div>
-  <div><div class="stop-name">{s['emoji']} {name}</div>
-       <div class="stop-dur">≈ {s['dauer']} Min · {s['untertitel']}</div></div>
-  <div class="stop-time">{zeit}</div>
+  <div>
+    <div class="stop-name">{sight['emoji']} {escape(name)}</div>
+    <div class="stop-dur">Ankunft · {walk_min} Min Gehzeit · {stay_min} Min Aufenthalt</div>
+  </div>
+  <div class="stop-time">{arrival}</div>
 </div>""", unsafe_allow_html=True)
+
+    st.caption(
+        "Hinweis: Strecke, Gehzeiten und Dauer sind Näherungswerte. "
+        "Die Karte zeigt keine turn-by-turn Navigation und berücksichtigt "
+        "keine aktuellen Baustellen oder Öffnungszeiten."
+    )
 
     if st.button("Route neu berechnen", key="btn_recalc"):
         goto("planer")
-
 
 # --------------------------------------------------------------------------
 # Ansicht Merkzettel (Tab der unteren Navigation)
