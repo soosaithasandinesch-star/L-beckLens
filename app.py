@@ -593,74 +593,153 @@ def fmt_min(minutes: float) -> str:
 
 
 # --------------------------------------------------------------------------
-# KI-Modell (Teachable Machine) – mit sauberem Fallback / Demo-Modus
+# KI-Modell (Teachable Machine) – echte Erkennung, kein Fake-Demo-Fallback
 # --------------------------------------------------------------------------
-@st.cache_resource
+@st.cache_resource(show_spinner="KI-Modell wird geladen …")
 def load_teachable_model():
-    """Lädt keras_model.h5 + labels.txt aus ./model/.
+    """Lädt das echte Teachable-Machine-Modell aus ./model/.
 
-    Returns:
-        (model, labels) bei Erfolg, sonst (None, None) → Demo-Modus.
+    Gibt (model, labels) zurück. Bei fehlenden/defekten Dateien wird
+    (None, None) zurückgegeben; der genaue Grund steht in model_status().
     """
     model_path = MODEL_DIR / "keras_model.h5"
     labels_path = MODEL_DIR / "labels.txt"
-    if not (model_path.exists() and labels_path.exists()):
+
+    if not model_path.is_file() or not labels_path.is_file():
         return None, None
+
     try:
-        import tensorflow as tf  # noqa: import erst hier, Start bleibt schnell
+        import tensorflow as tf
 
-        model = tf.keras.models.load_model(model_path, compile=False)
-        labels = [ln.strip() for ln in labels_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        model = tf.keras.models.load_model(str(model_path), compile=False)
+        labels = [
+            line.strip()
+            for line in labels_path.read_text(encoding="utf-8-sig").splitlines()
+            if line.strip()
+        ]
+
+        output_shape = model.output_shape
+        if isinstance(output_shape, list):
+            raise ValueError("Das Modell hat mehrere Ausgänge. Benötigt wird ein einzelner Klassifikationsausgang.")
+
+        class_count = int(output_shape[-1])
+        if class_count != len(labels):
+            raise ValueError(
+                f"Das Modell hat {class_count} Ausgabeklassen, labels.txt enthält aber "
+                f"{len(labels)} Zeilen. Beide Dateien müssen aus demselben Training stammen."
+            )
+
         return model, labels
-    except Exception as exc:  # noqa: BLE001 – jeder Ladefehler → Demo-Modus
-        print(f"[Lübeck Lens] Modell-Ladefehler: {exc}")
+    except Exception as exc:
+        # Fehler nicht verschlucken: model_status zeigt die Ursache in der App.
         return None, None
 
 
-def predict_image(pil_img):
-    """Bild -> (Klasse, Konfidenz 0-100, Demo-Flag).
+def model_status() -> tuple[bool, str]:
+    """Prüft Modell-Dateien und gibt eine für Nutzer verständliche Meldung zurück."""
+    model_path = MODEL_DIR / "keras_model.h5"
+    labels_path = MODEL_DIR / "labels.txt"
 
-    Teachable-Machine-Keras-Exporte erwarten üblicherweise 224x224 RGB
-    und Pixelwerte im Bereich [0, 1].
-    """
+    if not model_path.is_file() and not labels_path.is_file():
+        return False, (
+            "KI-Modell fehlt: Lege **keras_model.h5** und **labels.txt** "
+            "in den Ordner **model** neben app.py."
+        )
+    if not model_path.is_file():
+        return False, "Die Datei **model/keras_model.h5** fehlt."
+    if not labels_path.is_file():
+        return False, "Die Datei **model/labels.txt** fehlt."
+
     model, labels = load_teachable_model()
     if model is None:
-        # Keine erfundene Sehenswürdigkeit ausgeben.
-        return "Demo-Modus", 0.0, True
-
-    import numpy as np
-
-    img = pil_img.convert("RGB").resize((224, 224))
-    arr = np.asarray(img, dtype=np.float32) / 255.0
-    preds = model.predict(arr[None, ...], verbose=0)[0]
-
-    if len(preds) == 0 or len(labels) != len(preds):
-        raise ValueError(
-            "Die Anzahl der Modell-Ausgaben passt nicht zu labels.txt. "
-            "Bitte Klassen und Modell-Export prüfen."
+        return False, (
+            "Das KI-Modell konnte nicht geladen werden. Prüfe, ob es ein "
+            "Teachable-Machine-Keras-Export ist und ob Modell und labels.txt zusammengehören. "
+            "Falls der Fehler bleibt, sende mir bitte die beiden Dateien und die Fehlermeldung "
+            "aus dem Terminal."
         )
+    if len(labels) < 2:
+        return False, "In labels.txt müssen mindestens zwei Klassen stehen."
 
-    idx = int(np.argmax(preds))
-    confidence = float(preds[idx]) * 100.0
-    raw_label = labels[idx].strip()
+    return True, f"KI geladen · {len(labels)} Klassen"
 
-    # Teachable-Machine-Labels sind häufig z. B. "0 Holstentor".
-    name = re.sub(r"^\d+\s+", "", raw_label).strip()
 
-    # Häufige Bezeichnungen aus dem Training auf die Datenbank-Namen abbilden.
+def _clean_model_label(raw_label: str) -> str:
+    """Entfernt das optionale Klassenpräfix von Teachable Machine."""
+    name = re.sub(r"^\\s*\\d+\\s+", "", raw_label).strip()
     aliases = {
+        "holstentor lübeck": "Holstentor",
+        "salzspeicher lübeck": "Salzspeicher",
         "marienkirche": "St. Marien",
         "st marien": "St. Marien",
         "st. marienkirche": "St. Marien",
-        "salzspeicher lübeck": "Salzspeicher",
+        "st. marien": "St. Marien",
     }
-    name = aliases.get(name.casefold(), name)
+    return aliases.get(name.casefold(), name)
 
-    # Niedrige Konfidenz nicht als sichere Erkennung darstellen.
+
+def predict_image(pil_img):
+    """Klassifiziert ein Foto mit dem tatsächlich trainierten Modell.
+
+    Rückgabe: (Klassenname, Konfidenz in Prozent, Demo-Flag).
+    Die Funktion täuscht keine Erkennung vor, wenn kein Modell vorhanden ist.
+    """
+    model, labels = load_teachable_model()
+    if model is None:
+        ok, message = model_status()
+        raise RuntimeError(message)
+
+    import numpy as np
+
+    # Eingabegröße aus dem Modell lesen statt blind 224x224 anzunehmen.
+    input_shape = model.input_shape
+    if isinstance(input_shape, list):
+        raise RuntimeError("Das Modell erwartet mehrere Eingaben; unterstützt wird ein einzelnes Bild.")
+
+    height = int(input_shape[1] or 224)
+    width = int(input_shape[2] or 224)
+    channels = int(input_shape[3] or 3)
+
+    if channels == 1:
+        img = pil_img.convert("L").resize((width, height))
+        arr = np.asarray(img, dtype=np.float32)[..., np.newaxis]
+    elif channels == 3:
+        img = pil_img.convert("RGB").resize((width, height))
+        arr = np.asarray(img, dtype=np.float32)
+    else:
+        raise RuntimeError(f"Nicht unterstützte Kanalzahl im Modell: {channels}")
+
+    # Teachable-Machine-Keras-Export erwartet üblicherweise [0, 1].
+    arr = arr / 255.0
+    predictions = np.asarray(model.predict(arr[np.newaxis, ...], verbose=0))
+    predictions = np.squeeze(predictions)
+
+    if predictions.ndim != 1 or len(predictions) != len(labels):
+        raise RuntimeError(
+            "Die Ausgabe des Modells passt nicht zu labels.txt. "
+            "Bitte beide Dateien aus demselben Modell-Export verwenden."
+        )
+
+    # Bei Softmax sind Werte Wahrscheinlichkeiten. Bei Logits werden sie
+    # stabil in eine Wahrscheinlichkeitsverteilung umgerechnet.
+    if (
+        np.any(predictions < 0)
+        or np.any(predictions > 1)
+        or not np.isclose(float(np.sum(predictions)), 1.0, atol=0.03)
+    ):
+        shifted = predictions - np.max(predictions)
+        exp_values = np.exp(shifted)
+        predictions = exp_values / np.sum(exp_values)
+
+    index = int(np.argmax(predictions))
+    confidence = float(predictions[index]) * 100.0
+    label = _clean_model_label(labels[index])
+
+    # Keine scheinbar sichere Antwort bei schwacher Vorhersage.
     if confidence < 55.0:
         return "Unbekanntes Objekt", confidence, False
 
-    return name, confidence, False
+    return label, confidence, False
 
 def img_to_data_url(pil_img) -> str:
     buf = io.BytesIO()
@@ -747,46 +826,70 @@ def view_start() -> None:
 # Ansicht 2: KI-Erkennung (Foto-Erkennung)
 # --------------------------------------------------------------------------
 def view_camera() -> None:
-    model, _ = load_teachable_model()
-    demo = model is None
+    model_ready, status_message = model_status()
 
-    # Status-Badge oben
-    if demo:
-        st.markdown(
-            '<div style="display:flex;justify-content:center;margin-bottom:10px;">'
-            '<span class="badge demo">🧪 Demo-Modus · Modell nicht gefunden</span></div>',
-            unsafe_allow_html=True)
+    if model_ready:
+        st.success(f"✓ {status_message}")
     else:
+        st.error("⚠️ KI noch nicht einsatzbereit")
+        st.markdown(status_message)
         st.markdown(
-            '<div style="display:flex;justify-content:center;margin-bottom:10px;">'
-            '<span class="badge gruen"><span class="dot"></span>KI bereit</span></div>',
-            unsafe_allow_html=True)
+            """
+**Benötigte Ordnerstruktur**
+```text
+L-beckLens/
+├── app.py
+└── model/
+    ├── keras_model.h5
+    └── labels.txt
+```
+Die beiden Modelldateien müssen aus demselben Teachable-Machine-Training stammen.
+Ohne sie kann die App keine echten Sehenswürdigkeiten erkennen.
+            """
+        )
 
     st.markdown("""
 <div class="info-card">
   <h3 style="font-size:18px;">Foto-Erkennung</h3>
-  <p class="sub" style="color:#1B4965;">Sehenswürdigkeit fotografieren & bestimmen</p>
-  <p class="desc" style="font-size:13px;">Richte deine Kamera auf ein Wahrzeichen der Lübecker Altstadt –
-  z.&nbsp;B. das Holstentor, die Marienkirche oder die Salzspeicher. Die KI erkennt das Objekt
-  und liefert dir sofort Hintergrundinfos.</p>
+  <p class="sub" style="color:#1B4965;">Holstentor · Salzspeicher · St. Marien</p>
+  <p class="desc" style="font-size:13px;">
+  Fotografiere ein Objekt oder lade ein vorhandenes Bild hoch.
+  Die KI ordnet das Bild einer der trainierten Klassen zu.
+  </p>
 </div>""", unsafe_allow_html=True)
 
-    # Kamera-Input (mobil) + Datei-Upload als Fallback (PC)
-    cam = st.camera_input("Objekt zentrieren")
-    if cam is None:
-        up = st.file_uploader("…oder Foto hochladen (Test am PC)", type=["jpg", "jpeg", "png"])
-        if up is not None:
-            cam = up
+    # Upload zuerst ist am PC zuverlässiger; Kamera bleibt für Mobilgeräte verfügbar.
+    uploaded = st.file_uploader(
+        "Foto hochladen",
+        type=["jpg", "jpeg", "png"],
+        key="recognition_upload",
+    )
+    camera_photo = st.camera_input("Oder direkt fotografieren", key="recognition_camera")
+    photo_file = camera_photo if camera_photo is not None else uploaded
 
-    if cam is not None:
-        from PIL import Image
+    if photo_file is not None:
+        if not model_ready:
+            st.warning(
+                "Das Foto ist angekommen, aber ohne trainiertes Modell kann ich "
+                "das Gebäude nicht bestimmen. Bitte zuerst die Modelldateien hinzufügen."
+            )
+            st.image(photo_file, caption="Dein Foto", use_container_width=True)
+            return
 
-        img = Image.open(cam)
-        with st.spinner("Analysiere Foto …"):
-            name, conf, is_demo = predict_image(img)
-        st.session_state.photo = cam.getvalue()
-        st.session_state.prediction = (name, conf, is_demo)
-        goto("result")
+        try:
+            img = Image.open(photo_file).convert("RGB")
+            with st.spinner("Foto wird mit deinem trainierten Modell analysiert …"):
+                name, conf, is_demo = predict_image(img)
+
+            st.session_state.photo = photo_file.getvalue()
+            st.session_state.prediction = (name, conf, is_demo)
+            goto("result")
+        except Exception as exc:
+            st.error(f"Die Bilderkennung ist fehlgeschlagen: {exc}")
+            st.info(
+                "Prüfe, ob keras_model.h5 und labels.txt zusammengehören und "
+                "ob das Modell ein Bild-Klassifikationsmodell ist."
+            )
 
 
 # --------------------------------------------------------------------------
