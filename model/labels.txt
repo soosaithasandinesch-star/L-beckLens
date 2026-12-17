@@ -1,3 +1,11 @@
 0 Holstentor
-1 Salzspeicher
-2 Marienkirche
+1 St. Marien
+2 Buddenbrookhaus
+3 Salzspeicher
+4 Rathaus
+5 Marktplatz
+6 St. Petri
+7 Museum Behnhaus
+8 Traveufer & Anleger
+9 Niederegger Café
+10 Gänge & Höfe (Fuchtingshof)
