@@ -26,7 +26,7 @@ import os
 import requests
 
 import streamlit as st
-from PIL import Image
+from PIL import Image, ImageOps
 
 # --------------------------------------------------------------------------
 # Grundeinstellungen
@@ -734,9 +734,25 @@ def load_teachable_model():
     try:
         import tensorflow as tf
 
+        # Teachable-Machine-H5-Dateien enthalten teils den älteren
+        # DepthwiseConv2D-Parameter "groups". Keras 3 kennt ihn nicht mehr.
+        # Diese kompatible Klasse liest ihn ein und verwirft groups=1.
+        class CompatibleDepthwiseConv2D(tf.keras.layers.DepthwiseConv2D):
+            def __init__(self, *args, groups=1, **kwargs):
+                if groups != 1:
+                    raise ValueError(
+                        f"Nicht unterstützter groups-Wert in DepthwiseConv2D: {groups}"
+                    )
+                super().__init__(*args, **kwargs)
+
         model = tf.keras.models.load_model(
             str(model_path),
-            compile=False
+            compile=False,
+            custom_objects={
+                "DepthwiseConv2D": CompatibleDepthwiseConv2D,
+                "keras.layers.DepthwiseConv2D": CompatibleDepthwiseConv2D,
+                "tf.keras.layers.DepthwiseConv2D": CompatibleDepthwiseConv2D,
+            },
         )
 
         labels = [
@@ -822,16 +838,26 @@ def predict_image(pil_img):
     channels = int(input_shape[3] or 3)
 
     if channels == 1:
-        img = pil_img.convert("L").resize((width, height))
+        img = ImageOps.fit(
+            pil_img.convert("L"),
+            (width, height),
+            method=Image.Resampling.LANCZOS,
+        )
         arr = np.asarray(img, dtype=np.float32)[..., np.newaxis]
     elif channels == 3:
-        img = pil_img.convert("RGB").resize((width, height))
+        # Gleiche Verarbeitung wie im Teachable-Machine-Beispiel:
+        # RGB, auf Modellgröße skalieren und mittig zuschneiden.
+        img = ImageOps.fit(
+            pil_img.convert("RGB"),
+            (width, height),
+            method=Image.Resampling.LANCZOS,
+        )
         arr = np.asarray(img, dtype=np.float32)
     else:
         raise RuntimeError(f"Nicht unterstützte Kanalzahl im Modell: {channels}")
 
-    # Teachable-Machine-Keras-Export erwartet üblicherweise [0, 1].
-    arr = arr / 255.0
+    # Teachable Machine normalisiert Pixelwerte auf [-1, 1].
+    arr = (arr / 127.5) - 1.0
     predictions = np.asarray(model.predict(arr[np.newaxis, ...], verbose=0))
     predictions = np.squeeze(predictions)
 
