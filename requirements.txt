@@ -1,6 +1,8 @@
-streamlit>=1.46
-Pillow>=10.0
-numpy>=1.26
-tensorflow>=2.15
-folium>=0.16
-streamlit-folium>=0.22
+streamlit>=1.32,<2
+folium>=0.15,<1.1
+streamlit-folium>=0.20,<0.29
+Pillow>=10,<14
+requests>=2.31,<3
+numpy==1.26.4
+tensorflow==2.15.1
+keras==2.15.0
