@@ -722,22 +722,8 @@ def view_ai_guide() -> None:
 # --------------------------------------------------------------------------
 # KI-Modell (Teachable Machine) – echte Erkennung, kein Fake-Demo-Fallback
 # --------------------------------------------------------------------------
+
 @st.cache_resource(show_spinner="KI-Modell wird geladen …")
-def load_teachable_model():
-    """Lädt das echte Teachable-Machine-Modell aus ./model/.
-
-    Gibt (model, labels) zurück. Bei fehlenden/defekten Dateien wird
-    (None, None) zurückgegeben; der genaue Grund steht in model_status().
-    """
-    model_path = MODEL_DIR / "keras_model.h5"
-    labels_path = MODEL_DIR / "labels.txt"
-
-    if not model_path.is_file() or not labels_path.is_file():
-        return None, None
-
-    try:
-        import tensorflow as tf
-      
 def load_teachable_model():
     model_path = MODEL_DIR / "keras_model.h5"
     labels_path = MODEL_DIR / "labels.txt"
@@ -762,14 +748,12 @@ def load_teachable_model():
         ]
 
         if int(model.output_shape[-1]) != len(labels):
-            raise ValueError("Anzahl der Labels passt nicht zum Modell.")
+            raise ValueError("Die Anzahl der Labels stimmt nicht mit dem Modell überein.")
 
         return model, labels
 
     except Exception as exc:
-        st.error(
-            f"Modell-Ladefehler: {type(exc).__name__}: {exc}"
-        )
+        st.error(f"Modell-Ladefehler: {type(exc).__name__}: {exc}")
         return None, None
 
 def model_status() -> tuple[bool, str]:
