@@ -737,9 +737,7 @@ def load_teachable_model():
 
     try:
         import tensorflow as tf
-
-        model = tf.keras.models.load_model(str(model_path), compile=False)
-      @st.cache_resource(show_spinner="KI-Modell wird geladen …")
+      
 def load_teachable_model():
     model_path = MODEL_DIR / "keras_model.h5"
     labels_path = MODEL_DIR / "labels.txt"
