@@ -739,27 +739,40 @@ def load_teachable_model():
         import tensorflow as tf
 
         model = tf.keras.models.load_model(str(model_path), compile=False)
+      @st.cache_resource(show_spinner="KI-Modell wird geladen …")
+def load_teachable_model():
+    model_path = MODEL_DIR / "keras_model.h5"
+    labels_path = MODEL_DIR / "labels.txt"
+
+    if not model_path.is_file() or not labels_path.is_file():
+        return None, None
+
+    try:
+        import tensorflow as tf
+
+        model = tf.keras.models.load_model(
+            str(model_path),
+            compile=False
+        )
+
         labels = [
             line.strip()
-            for line in labels_path.read_text(encoding="utf-8-sig").splitlines()
+            for line in labels_path.read_text(
+                encoding="utf-8-sig"
+            ).splitlines()
             if line.strip()
         ]
 
-        output_shape = model.output_shape
-        if isinstance(output_shape, list):
-            raise ValueError("Das Modell hat mehrere Ausgänge. Benötigt wird ein einzelner Klassifikationsausgang.")
-
-        class_count = int(output_shape[-1])
-        if class_count != len(labels):
-            raise ValueError(
-                f"Das Modell hat {class_count} Ausgabeklassen, labels.txt enthält aber "
-                f"{len(labels)} Zeilen. Beide Dateien müssen aus demselben Training stammen."
-            )
+        if int(model.output_shape[-1]) != len(labels):
+            raise ValueError("Anzahl der Labels passt nicht zum Modell.")
 
         return model, labels
- except Exception as exc:
-    st.error(f"Modell-Ladefehler: {type(exc).__name__}: {exc}")
-    return None, None
+
+    except Exception as exc:
+        st.error(
+            f"Modell-Ladefehler: {type(exc).__name__}: {exc}"
+        )
+        return None, None
 
 def model_status() -> tuple[bool, str]:
     """Prüft Modell-Dateien und gibt eine für Nutzer verständliche Meldung zurück."""
