@@ -757,10 +757,9 @@ def load_teachable_model():
             )
 
         return model, labels
-    except Exception as exc:
-        # Fehler nicht verschlucken: model_status zeigt die Ursache in der App.
-        return None, None
-
+ except Exception as exc:
+    st.error(f"Modell-Ladefehler: {type(exc).__name__}: {exc}")
+    return None, None
 
 def model_status() -> tuple[bool, str]:
     """Prüft Modell-Dateien und gibt eine für Nutzer verständliche Meldung zurück."""
